@@ -238,8 +238,21 @@ const auth = firebase.auth();
 const ventasCol = db.collection('ventas');
 const gastosCol = db.collection('gastos');
 
-const tvp=p=>(parseFloat(p.valorLente)||0)+(parseFloat(p.valorMontura)||0);
-const tcp=p=>(parseFloat(p.costoLente)||0)+(parseFloat(p.costoMontura)||0);
+const num=v=>parseFloat(v)||0;
+const sumK=(arr,k)=>(arr||[]).reduce((t,x)=>t+num(x[k]),0);
+// Garantías: si el laboratorio la cubre, no hay costo adicional
+const gcost=(g,k)=>g.cubreLab?0:num(g[k]);
+const garL=p=>(p.garantias||[]).reduce((t,g)=>t+gcost(g,'costoLente'),0);
+const garM=p=>(p.garantias||[]).reduce((t,g)=>t+gcost(g,'costoMontura'),0);
+const valL=p=>num(p.valorLente)+sumK(p.lentesExtra,'valor');
+const valM=p=>num(p.valorMontura)+sumK(p.monturasExtra,'valor');
+const cosL=p=>num(p.costoLente)+sumK(p.lentesExtra,'costo')+garL(p);
+const cosM=p=>num(p.costoMontura)+sumK(p.monturasExtra,'costo')+garM(p);
+const tvp=p=>valL(p)+valM(p);
+const tcp=p=>cosL(p)+cosM(p);
+const LABS=['Sol de Oro','Servioptica','Vértice','Optiservices'];
+const MOTGAR={lente:'👓 Lente',montura:'🕶️ Montura',ambos:'👓🕶️ Lente y montura'};
+const nGar=p=>(p.garantias||[]).length;
 const tup=p=>p.esCosto?0:tvp(p)-tcp(p);
 const tap=p=>(p.abonos||[]).reduce((s,a)=>s+a.monto,0);
 const tsp=p=>tvp(p)-tap(p);
@@ -257,8 +270,10 @@ const hasObs=p=>!!(p.observaciones&&String(p.observaciones).trim());
 const vacio=v=>v===''||v==null||isNaN(parseFloat(v));
 const needsLente=p=>(parseFloat(p.valorLente)>0)||!!(p.tipoLente&&String(p.tipoLente).trim())||!!(p.laboratorio&&String(p.laboratorio).trim());
 const needsMont=p=>tmont(p)==='normal'&&((parseFloat(p.valorMontura)>0)||!!(p.montura&&String(p.montura).trim()));
-const faltaCosto=p=>{const l=needsLente(p)&&vacio(p.costoLente),m=needsMont(p)&&vacio(p.costoMontura);return l&&m?'ambos':l?'lente':m?'montura':null;};
-const emptyRec=()=>({id:uid(),tipoCliente:'activo',esCosto:false,control:'',nombre:'',fecha:tod(),jornada:'',cedula:'',correo:'',edad:'',telefono:'',direccion:'',ciudad:'',od:ef(),oi:ef(),laboratorio:'',ordenLab:'',enviadoLab:false,porEntregar:false,entregado:false,tipoLente:'',tipoMontura:'normal',valorLente:'',costoLente:'',montura:'',valorMontura:'',costoMontura:'',abonoInicial:'',observaciones:'',abonos:[]});
+const extraLenteFalta=p=>(p.lentesExtra||[]).some(x=>(num(x.valor)>0||String(x.tipoLente||'').trim())&&vacio(x.costo));
+const extraMontFalta=p=>tmont(p)==='normal'&&(p.monturasExtra||[]).some(x=>(num(x.valor)>0||String(x.montura||'').trim())&&vacio(x.costo));
+const faltaCosto=p=>{const l=(needsLente(p)&&vacio(p.costoLente))||extraLenteFalta(p),m=(needsMont(p)&&vacio(p.costoMontura))||extraMontFalta(p);return l&&m?'ambos':l?'lente':m?'montura':null;};
+const emptyRec=()=>({id:uid(),tipoCliente:'activo',esCosto:false,control:'',nombre:'',fecha:tod(),jornada:'',cedula:'',correo:'',edad:'',telefono:'',direccion:'',ciudad:'',od:ef(),oi:ef(),laboratorio:'',ordenLab:'',enviadoLab:false,porEntregar:false,entregado:false,tipoLente:'',tipoMontura:'normal',valorLente:'',costoLente:'',montura:'',valorMontura:'',costoMontura:'',abonoInicial:'',observaciones:'',abonos:[],lentesExtra:[],monturasExtra:[],garantias:[]});
 
 // ── State ─────────────────────────────────────────────────────────────────────
 let S={view:'home',records:[],gastos:[],search:'',filter:'all',clientType:'activo',form:emptyRec(),detail:null,toast:null,abAmt:'',abFecha:tod(),dashTab:'fin',dashMonth:new Date().toISOString().slice(0,7),jornadaOpen:null,gDesc:'',gMonto:'',gFecha:tod(),dashSearch:'',dashMFilter:'all',jornSearch:'',jornDate:'',obsSearch:'',costFilter:'all'};
@@ -294,18 +309,124 @@ function setFormEstadoLab(v){
 function setTipoMontura(v){
   flushForm();
   const f=S.form;
-  if(v!=='normal'&&(String(f.montura||'').trim()||String(f.valorMontura||'').trim()||String(f.costoMontura||'').trim())){
+  if(v!=='normal'&&(String(f.montura||'').trim()||String(f.valorMontura||'').trim()||String(f.costoMontura||'').trim()||(f.monturasExtra||[]).length)){
     if(!confirm('Se borrarán la referencia, el valor y el costo de la montura. ¿Continuar?')){render();return;}
   }
   f.tipoMontura=v;
-  if(v!=='normal'){f.montura='';f.valorMontura='';f.costoMontura='';}
+  if(v!=='normal'){f.montura='';f.valorMontura='';f.costoMontura='';f.monturasExtra=[];}
   render();
+}
+
+// ── Lentes/monturas adicionales y garantías (listas dentro del formulario) ──
+function normForm(){const f=S.form;f.lentesExtra=f.lentesExtra||[];f.monturasExtra=f.monturasExtra||[];f.garantias=f.garantias||[];}
+const KEYLIST={lente:'lentesExtra',montura:'monturasExtra',garantia:'garantias'};
+function newItem(kind){
+  if(kind==='lente')return{id:uid(),tipoLente:'',laboratorio:'',ordenLab:'',valor:'',costo:''};
+  if(kind==='montura')return{id:uid(),montura:'',valor:'',costo:''};
+  return{id:uid(),fecha:tod(),motivo:'lente',laboratorio:'',ordenLab:'',cubreLab:false,montura:'',costoLente:'',costoMontura:'',nota:''};
+}
+// texto: solo guarda | numérico: guarda y recalcula totales | selector/casilla: guarda y redibuja
+function sfl(arr,i,k,v){S.form[arr][i][k]=v;}
+function sfln(arr,i,k,v){S.form[arr][i][k]=v;updateComputed();}
+function sflr(arr,i,k,v){flushForm();S.form[arr][i][k]=v;render();}
+function setMas(kind,v){
+  flushForm();normForm();
+  const key=KEYLIST[kind],f=S.form;
+  if(v==='si'){if(!f[key].length)f[key].push(newItem(kind));}
+  else if(f[key].length){
+    if(!confirm('Se borrarán los datos de esta sección. ¿Continuar?')){render();return;}
+    f[key]=[];
+  }
+  render();
+}
+function addItem(kind){flushForm();normForm();S.form[KEYLIST[kind]].push(newItem(kind));render();}
+function delItem(kind,i){
+  if(!confirm('¿Quitar este elemento?'))return;
+  flushForm();normForm();S.form[KEYLIST[kind]].splice(i,1);render();
+}
+function addGarantiaFromDetail(id){
+  openEdit(id);normForm();
+  S.form.garantias.push(newItem('garantia'));
+  render();
+  setTimeout(()=>{const el=document.getElementById('sec-garantia');if(el)el.scrollIntoView({behavior:'smooth',block:'start'});},50);
+}
+const BOXST='background:var(--bg3);border:1px solid var(--border2);border-radius:var(--r2);padding:12px;margin-bottom:12px';
+const ADDST='width:100%;padding:11px;border-radius:10px;border:1.5px dashed var(--border2);background:var(--bg3);color:var(--blue2);font-size:13px;font-weight:700;font-family:var(--font);cursor:pointer;margin-bottom:12px';
+const DELST='background:var(--red2);color:var(--red);border:none;border-radius:8px;font-size:11px;font-weight:700;font-family:var(--font);padding:5px 9px;cursor:pointer';
+function yesNoSel(kind,label,on){return`<div class="f"><label>${label}</label><select onchange="setMas('${kind}',this.value)"><option value="no" ${!on?'selected':''}>No</option><option value="si" ${on?'selected':''}>Sí</option></select></div>`;}
+function labSel(arr,i,val){const opts=LABS.includes(val)||!val?LABS:[...LABS,val];return`<div class="f"><label>Laboratorio</label><select onchange="sfl('${arr}',${i},'laboratorio',this.value)"><option value="" ${!val?'selected':''}>Seleccionar…</option>${opts.map(t=>`<option value="${esc(t)}" ${val===t?'selected':''}>${esc(t)}</option>`).join('')}</select></div>`;}
+function uiLentesExtra(f){
+  const L=f.lentesExtra||[];
+  return yesNoSel('lente','¿Es más de un lente?',L.length>0)+L.map((x,i)=>`
+<div style="${BOXST}">
+  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px"><b style="font-size:13px">👓 Lente adicional ${i+2}</b><button type="button" style="${DELST}" onclick="delItem('lente',${i})">✕ Quitar</button></div>
+  <div class="f"><label>Tipo de lente</label><input value="${esc(x.tipoLente)}" oninput="sfl('lentesExtra',${i},'tipoLente',this.value)" placeholder="Ej: Monofocal, Progresivo…"/></div>
+  <div class="fr">${labSel('lentesExtra',i,x.laboratorio)}
+    <div class="f"><label>N° Orden laboratorio</label><input value="${esc(x.ordenLab)}" oninput="sfl('lentesExtra',${i},'ordenLab',this.value)" placeholder="ORD-002"/></div></div>
+  <div class="fr">
+    <div class="f"><label>Valor lente ($)</label><input type="number" inputmode="numeric" value="${esc(x.valor)}" oninput="sfln('lentesExtra',${i},'valor',this.value)" placeholder="0"/></div>
+    <div class="f"><label>Costo lente ($)</label><input type="number" inputmode="numeric" value="${esc(x.costo)}" oninput="sfln('lentesExtra',${i},'costo',this.value)" placeholder="0"/></div></div>
+</div>`).join('')+(L.length?`<button type="button" style="${ADDST}" onclick="addItem('lente')">+ Agregar otro lente</button>`:'');
+}
+function uiMonturasExtra(f){
+  if(tmont(f)!=='normal')return'';
+  const M=f.monturasExtra||[];
+  return yesNoSel('montura','¿Es más de una montura?',M.length>0)+M.map((x,i)=>`
+<div style="${BOXST}">
+  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px"><b style="font-size:13px">🕶️ Montura adicional ${i+2}</b><button type="button" style="${DELST}" onclick="delItem('montura',${i})">✕ Quitar</button></div>
+  <div class="f"><label>Montura (marca / referencia)</label><input value="${esc(x.montura)}" oninput="sfl('monturasExtra',${i},'montura',this.value)" placeholder="Ray-Ban RB3025…"/></div>
+  <div class="fr">
+    <div class="f"><label>Valor montura ($)</label><input type="number" inputmode="numeric" value="${esc(x.valor)}" oninput="sfln('monturasExtra',${i},'valor',this.value)" placeholder="0"/></div>
+    <div class="f"><label>Costo montura ($)</label><input type="number" inputmode="numeric" value="${esc(x.costo)}" oninput="sfln('monturasExtra',${i},'costo',this.value)" placeholder="0"/></div></div>
+</div>`).join('')+(M.length?`<button type="button" style="${ADDST}" onclick="addItem('montura')">+ Agregar otra montura</button>`:'');
+}
+function uiGarantias(f){
+  const G=f.garantias||[];
+  const totG=garL(f)+garM(f);
+  return`<div class="sl" id="sec-garantia">🛡️ Garantía</div>`+yesNoSel('garantia','¿El paciente requirió garantía?',G.length>0)+(G.length?`
+<div style="font-size:12.5px;background:var(--bg3);border:1px solid var(--border);border-radius:var(--r2);padding:10px 12px;margin-bottom:12px">Garantías realizadas: <b style="color:var(--amber)">${G.length}</b> · Costo adicional total: <b style="color:var(--red)" id="c-gartot">${fmt(totG)}</b><div style="font-size:11px;color:var(--gray2);margin-top:3px">Este costo se suma al costo total del paciente.</div></div>`:'')+G.map((g,i)=>{
+    const conL=g.motivo!=='montura',conM=g.motivo!=='lente';
+    return`
+<div style="${BOXST}">
+  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px"><b style="font-size:13px">🛡️ Garantía N° ${i+1}</b><button type="button" style="${DELST}" onclick="delItem('garantia',${i})">✕ Quitar</button></div>
+  <div class="fr">
+    <div class="f"><label>Fecha</label><input type="date" value="${esc(g.fecha)}" oninput="sfl('garantias',${i},'fecha',this.value)"/></div>
+    <div class="f"><label>Garantía por</label><select onchange="sflr('garantias',${i},'motivo',this.value)">${Object.entries(MOTGAR).map(([k,l])=>`<option value="${k}" ${g.motivo===k?'selected':''}>${l}</option>`).join('')}</select></div>
+  </div>
+  <div class="fr">${labSel('garantias',i,g.laboratorio)}
+    <div class="f"><label>N° Nueva orden lab.</label><input value="${esc(g.ordenLab)}" oninput="sfl('garantias',${i},'ordenLab',this.value)" placeholder="ORD-003"/></div></div>
+  ${conM?`<div class="f"><label>Nueva montura (marca / referencia)</label><input value="${esc(g.montura)}" oninput="sfl('garantias',${i},'montura',this.value)" placeholder="Si cambió de montura"/></div>`:''}
+  <div class="f" style="flex-direction:row;align-items:center;gap:10px;background:var(--bg2);border:1.5px solid var(--border2);border-radius:var(--r2);padding:12px 14px">
+    <input type="checkbox" style="width:18px;height:18px;flex-shrink:0;accent-color:var(--green)" ${g.cubreLab?'checked':''} onchange="sflr('garantias',${i},'cubreLab',this.checked)"/>
+    <label style="font-size:13px;color:var(--white);font-weight:600;margin:0">El laboratorio cubre la garantía (sin costo adicional)</label>
+  </div>
+  ${g.cubreLab?'':`<div class="fr">
+    ${conL?`<div class="f"><label>Costo adicional lente ($)</label><input type="number" inputmode="numeric" value="${esc(g.costoLente)}" oninput="sfln('garantias',${i},'costoLente',this.value)" placeholder="0"/></div>`:''}
+    ${conM?`<div class="f"><label>Costo adicional montura ($)</label><input type="number" inputmode="numeric" value="${esc(g.costoMontura)}" oninput="sfln('garantias',${i},'costoMontura',this.value)" placeholder="0"/></div>`:''}
+  </div>`}
+  <div class="f"><label>Nota (nueva fórmula, motivo…)</label><textarea oninput="sfl('garantias',${i},'nota',this.value)" placeholder="Ej: no se adaptó al progresivo, nueva fórmula de otra optómetra">${esc(g.nota)}</textarea></div>
+</div>`;}).join('')+(G.length?`<button type="button" style="${ADDST}" onclick="addItem('garantia')">+ Agregar otra garantía</button>`:'');
+}
+// Detalle del paciente: lentes/monturas adicionales y garantías
+function detExtras(p){
+  let h='';
+  const L=p.lentesExtra||[],M=p.monturasExtra||[],G=p.garantias||[];
+  if(L.length)h+=`<div class="sl2">Lentes adicionales</div>`+L.map((x,i)=>`<div style="${BOXST}"><b style="font-size:13px">👓 Lente ${i+2}${x.tipoLente?' · '+esc(x.tipoLente):''}</b><div style="font-size:12px;color:var(--gray2);margin-top:4px">${x.laboratorio?esc(x.laboratorio):'Sin laboratorio'}${x.ordenLab?' · Orden '+esc(x.ordenLab):''}</div><div style="font-size:12.5px;margin-top:4px">Valor ${fmt(x.valor)} · Costo ${vacio(x.costo)?'<b style="color:var(--red)">falta</b>':fmt(x.costo)}</div></div>`).join('');
+  if(M.length&&tmont(p)==='normal')h+=`<div class="sl2">Monturas adicionales</div>`+M.map((x,i)=>`<div style="${BOXST}"><b style="font-size:13px">🕶️ Montura ${i+2}${x.montura?' · '+esc(x.montura):''}</b><div style="font-size:12.5px;margin-top:4px">Valor ${fmt(x.valor)} · Costo ${vacio(x.costo)?'<b style="color:var(--red)">falta</b>':fmt(x.costo)}</div></div>`).join('');
+  h+=`<div class="sl2">Garantías${G.length?' ('+G.length+')':''}</div>`;
+  if(G.length){
+    h+=`<div style="font-size:12.5px;margin-bottom:8px">Costo adicional total por garantías: <b style="color:var(--red)">${fmt(garL(p)+garM(p))}</b></div>`;
+    h+=G.map((g,i)=>`<div style="${BOXST}"><b style="font-size:13px">🛡️ Garantía ${i+1} · ${MOTGAR[g.motivo]||''}</b><div style="font-size:12px;color:var(--gray2);margin-top:4px">${fechaCorta(g.fecha)}${g.laboratorio?' · '+esc(g.laboratorio):''}${g.ordenLab?' · Orden '+esc(g.ordenLab):''}${g.montura?' · Montura: '+esc(g.montura):''}</div><div style="font-size:12.5px;margin-top:4px">${g.cubreLab?'<span style="color:var(--green)">✅ Cubierta por el laboratorio</span>':'Costo adicional: <b style="color:var(--red)">'+fmt(gcost(g,'costoLente')+gcost(g,'costoMontura'))+'</b>'}</div>${g.nota?`<div style="font-size:12px;color:var(--gray3);margin-top:4px;white-space:pre-wrap">${esc(g.nota)}</div>`:''}</div>`).join('');
+  }else h+=`<div style="font-size:12.5px;color:var(--gray2);margin-bottom:8px">Sin garantías registradas.</div>`;
+  h+=`<button style="${ADDST}" onclick="addGarantiaFromDetail('${p.id}')">🛡️ Registrar ${G.length?'otra ':''}garantía</button>`;
+  return h;
 }
 
 function updateComputed(){
   const f=S.form;
-  const tot=(parseFloat(f.valorLente)||0)+(parseFloat(f.valorMontura)||0);
-  const costo=(parseFloat(f.costoLente)||0)+(parseFloat(f.costoMontura)||0);
+  const tot=tvp(f);
+  const costo=tcp(f);
+  const elGt=document.getElementById('c-gartot');if(elGt)elGt.textContent=fmt(garL(f)+garM(f));
   const util=f.esCosto?0:(tot-costo);
   const ai=parseFloat(f.abonoInicial)||0;
   const sd=Math.max(0,tot-ai);
@@ -389,7 +510,8 @@ function flushForm(){
 async function doSave(){
   flushForm();
   if(!S.form.nombre.trim()){showToast('⚠️ El nombre es requerido');return;}
-  if(tmont(S.form)!=='normal'){S.form.montura='';S.form.valorMontura='';S.form.costoMontura='';}
+  normForm();
+  if(tmont(S.form)!=='normal'){S.form.montura='';S.form.valorMontura='';S.form.costoMontura='';S.form.monturasExtra=[];}
   const ai=parseFloat(S.form.abonoInicial)||0;
   let rec={...S.form};
   delete rec.abonoInicial;
@@ -488,7 +610,7 @@ function setClientType(v){
 
 function openDetail(id){const p=S.records.find(r=>r.id===id);if(p){S.detail=p;S.abAmt='';S.abFecha=tod();render();}}
 function openNew(){S.form=emptyRec();S.form.tipoCliente=S.clientType==='prospecto'?'prospecto':'activo';S.detail=null;S.view='new';render();}
-function openEdit(id){const p=S.records.find(r=>r.id===id);if(p){S.form={...p,abonos:[...p.abonos],abonoInicial:''};S.detail=null;S.view='edit';render();}}
+function openEdit(id){const p=S.records.find(r=>r.id===id);if(p){S.form={...p,abonos:[...p.abonos],abonoInicial:'',lentesExtra:(p.lentesExtra||[]).map(x=>({...x})),monturasExtra:(p.monturasExtra||[]).map(x=>({...x})),garantias:(p.garantias||[]).map(x=>({...x}))};S.detail=null;S.view='edit';render();}}
 
 // ── Views ─────────────────────────────────────────────────────────────────────
 function vHome(){
@@ -592,7 +714,7 @@ ${navBar()}
 
 function renderPatientRows(recs){
   if(!recs.length) return`<div class="empty"><span>🔍</span><p>Sin resultados.<br>Prueba otro término o agrega un paciente.</p></div>`;
-  return recs.map(r=>`<div class="pi" onclick="openDetail('${r.id}')"><div class="av${tcli(r)==='prospecto'?' av-p':''}">${r.nombre.charAt(0).toUpperCase()}</div><div class="pi-info"><div class="pi-n">${r.nombre}${r.esCosto?' <span class="bdg costo" style="margin-left:4px">A costo</span>':''}</div><div class="pi-s">Ctrl ${r.control||'—'} · ${r.ciudad||'—'}</div></div><div class="pi-r"><div class="pi-amt">${fmt(tvp(r))}</div>${tcli(r)==='prospecto'?`<span class="bdg prospecto">Prospecto</span>`:`<span class="bdg ${estp(r)}">${elbl(estp(r))}</span>`}</div></div>`).join('');
+  return recs.map(r=>`<div class="pi" onclick="openDetail('${r.id}')"><div class="av${tcli(r)==='prospecto'?' av-p':''}">${r.nombre.charAt(0).toUpperCase()}</div><div class="pi-info"><div class="pi-n">${r.nombre}${r.esCosto?' <span class="bdg costo" style="margin-left:4px">A costo</span>':''}${nGar(r)?' <span class="bdg costo" style="margin-left:4px">🛡️ '+nGar(r)+'</span>':''}</div><div class="pi-s">Ctrl ${r.control||'—'} · ${r.ciudad||'—'}</div></div><div class="pi-r"><div class="pi-amt">${fmt(tvp(r))}</div>${tcli(r)==='prospecto'?`<span class="bdg prospecto">Prospecto</span>`:`<span class="bdg ${estp(r)}">${elbl(estp(r))}</span>`}</div></div>`).join('');
 }
 
 // Search without full re-render
@@ -690,6 +812,7 @@ function vForm(){
   <div class="f"><label>Valor lente ($)</label><input id="fi-valorLente" type="number" inputmode="numeric" value="${esc(f.valorLente)}" oninput="sfn('valorLente',this.value)" placeholder="0"/></div>
   <div class="f"><label>Costo lente ($)</label><input id="fi-costoLente" type="number" inputmode="numeric" value="${esc(f.costoLente)}" oninput="sfn('costoLente',this.value)" placeholder="0"/></div>
 </div>
+${uiLentesExtra(f)}
 <div class="f"><label>Montura</label>
   <select id="fi-tipoMontura" onchange="setTipoMontura(this.value)">
     <option value="normal" ${tmont(f)==='normal'?'selected':''}>🕶️ Montura de la óptica</option>
@@ -703,6 +826,7 @@ ${tmont(f)==='normal'?`<div class="f"><label>Montura (marca / referencia)</label
   <div class="f"><label>Costo montura ($)</label><input id="fi-costoMontura" type="number" inputmode="numeric" value="${esc(f.costoMontura)}" oninput="sfn('costoMontura',this.value)" placeholder="0"/></div>
 </div>
 `:`<div style="font-size:12px;color:var(--gray2);background:var(--bg3);border:1px solid var(--border);border-radius:var(--r2);padding:10px 12px;margin-bottom:12px">${tmont(f)==='propia'?'👤 Montura del paciente: no se registra referencia, valor ni costo de montura.':'👁️ Lentes de contacto: solo se registran el valor y el costo del lente.'}</div>`}
+${uiMonturasExtra(f)}
 <div class="fr">
   <div class="f"><label>${f.tipoCliente==='prospecto'?'Valor cotizado':'Total venta'}</label><input id="c-total" readonly class="ro-blue" value="${fmt(tot)}"/></div>
   <div class="f"><label>Utilidad ${f.tipoCliente==='prospecto'?'proyectada':f.esCosto?'(a costo)':''}</label><input id="c-utilidad" readonly class="${util>0?'ro-green':util<0?'ro-red':'ro-amber'}" value="${fmt(util)}"/></div>
@@ -724,6 +848,8 @@ ${tmont(f)==='normal'?`<div class="f"><label>Montura (marca / referencia)</label
   <div id="pl-form" style="font-size:10.5px;color:var(--gray2);margin-top:4px;text-align:right">${pct.toFixed(0)}% pagado al registrar</div>
 </div>
 
+${uiGarantias(f)}
+
 <div class="sl">Observaciones</div>
 <div class="f"><textarea id="fi-observaciones" onchange="sf('observaciones',this.value)" placeholder="Notas sobre el paciente, la consulta o el pedido…">${esc(f.observaciones)}</textarea></div>
 
@@ -743,7 +869,7 @@ function vDetail(){
 <div class="ov" onclick="if(event.target===this){S.detail=null;render();}">
 <div class="sh">
 <div class="sh-hnd"></div>
-<div class="sh-head"><div><h2>${p.nombre}</h2><div style="font-size:12px;color:var(--gray2);margin-top:2px">${p.ciudad||''}</div></div><div style="display:flex;flex-direction:column;gap:4px;align-items:flex-end"><span class="bdg ${isProsp?'prospecto':'activo'}">${isProsp?'🔵 Prospecto':'🟢 Activo'}</span>${!isProsp?`<span class="bdg ${e}">${elbl(e)}</span>`:''}${p.esCosto?`<span class="bdg costo">💰 A costo</span>`:''}</div></div>
+<div class="sh-head"><div><h2>${p.nombre}</h2><div style="font-size:12px;color:var(--gray2);margin-top:2px">${p.ciudad||''}</div></div><div style="display:flex;flex-direction:column;gap:4px;align-items:flex-end"><span class="bdg ${isProsp?'prospecto':'activo'}">${isProsp?'🔵 Prospecto':'🟢 Activo'}</span>${!isProsp?`<span class="bdg ${e}">${elbl(e)}</span>`:''}${p.esCosto?`<span class="bdg costo">💰 A costo</span>`:''}${nGar(p)?`<span class="bdg costo">🛡️ ${nGar(p)} garantía${nGar(p)>1?'s':''}</span>`:''}</div></div>
 <div class="sh-scr">
 ${isProsp?`<div style="background:var(--purple2);border:1px solid rgba(124,107,168,.3);border-radius:var(--r2);padding:10px 14px;font-size:12.5px;color:var(--purple);margin-bottom:12px">🔵 Este paciente cotizó pero aún no confirma la compra. Su valor no se cuenta en las ventas activas.</div>`:''}
 ${p.esCosto?`<div style="background:rgba(138,131,117,.15);border:1px solid var(--border2);border-radius:var(--r2);padding:10px 14px;font-size:12.5px;color:var(--gray3);margin-bottom:12px">💰 Esta venta se hizo a costo (familiar), sin utilidad para el negocio. Se cuenta en el total de ventas pero no en la utilidad.</div>`:''}
@@ -765,6 +891,7 @@ ${dr('Cédula',p.cedula)}${dr('Correo',p.correo)}${dr('Edad',p.edad?p.edad+' añ
 </div>
 <div class="sl2">Venta</div>
 ${dr('Laboratorio',p.laboratorio)}${dr('N° Orden lab.',p.ordenLab)}${dr('Tipo de lente',p.tipoLente)}${tmont(p)==='normal'?dr('Montura / Ref.',p.montura):dr('Montura',MONTTXT[tmont(p)])}${dr('Valor lente',fmt(p.valorLente))}${dr('Costo lente',fmt(p.costoLente))}${tmont(p)==='normal'?dr('Valor montura',fmt(p.valorMontura))+dr('Costo montura',fmt(p.costoMontura)):''}${dr(isProsp?'Valor cotizado':'Total venta','<span style="color:var(--blue2);font-weight:800">'+fmt(v)+'</span>')}${dr('Costo total','<span style="color:var(--red);font-weight:800">'+fmt(c)+'</span>')}${dr(isProsp?'Utilidad proyectada':p.esCosto?'Utilidad (a costo)':'Utilidad','<span style="color:'+(u>0?'var(--green)':u<0?'var(--red)':'var(--amber)')+';font-weight:800">'+fmt(u)+'</span>')}
+${detExtras(p)}
 ${p.observaciones?`<div class="sl2">Observaciones</div><div style="font-size:13px;line-height:1.5;white-space:pre-wrap;color:var(--white);background:var(--bg3);border:1px solid var(--border);border-radius:var(--r2);padding:10px 12px">${esc(p.observaciones)}</div>`:''}
 <div class="sl2">Pagos</div>
 <div class="sb">
@@ -872,12 +999,12 @@ ${navBar()}
 function vDashFin(){
   const mes=S.dashMonth;
   const recs=S.records.filter(r=>tcli(r)==='activo'&&(r.fecha||'').slice(0,7)===mes);
-  const vL=recs.reduce((s,r)=>s+(parseFloat(r.valorLente)||0),0);
-  const vM=recs.reduce((s,r)=>s+(parseFloat(r.valorMontura)||0),0);
-  const cL=recs.reduce((s,r)=>s+(parseFloat(r.costoLente)||0),0);
-  const cM=recs.reduce((s,r)=>s+(parseFloat(r.costoMontura)||0),0);
-  const uL=recs.reduce((s,r)=>s+(r.esCosto?0:(parseFloat(r.valorLente)||0)-(parseFloat(r.costoLente)||0)),0);
-  const uM=recs.reduce((s,r)=>s+(r.esCosto?0:(parseFloat(r.valorMontura)||0)-(parseFloat(r.costoMontura)||0)),0);
+  const vL=recs.reduce((s,r)=>s+valL(r),0);
+  const vM=recs.reduce((s,r)=>s+valM(r),0);
+  const cL=recs.reduce((s,r)=>s+cosL(r),0);
+  const cM=recs.reduce((s,r)=>s+cosM(r),0);
+  const uL=recs.reduce((s,r)=>s+(r.esCosto?0:valL(r)-cosL(r)),0);
+  const uM=recs.reduce((s,r)=>s+(r.esCosto?0:valM(r)-cosM(r)),0);
   const totVenta=vL+vM,totCosto=cL+cM,utilBruta=uL+uM;
   const cobMes=recs.reduce((s,r)=>s+tap(r),0);
   const penMes=recs.reduce((s,r)=>s+Math.max(0,tsp(r)),0);
@@ -1288,6 +1415,11 @@ function doExport(){
     'Total Abonado':tap(p),'Saldo Pendiente':Math.max(0,tsp(p)),
     'Estado':elbl(estp(p)),
     'Observaciones':p.observaciones||'',
+    'Lentes adicionales':(p.lentesExtra||[]).map(x=>[x.tipoLente,x.laboratorio,x.ordenLab,'V:'+num(x.valor),'C:'+num(x.costo)].filter(Boolean).join(' ')).join(' | '),
+    'Monturas adicionales':(p.monturasExtra||[]).map(x=>[x.montura,'V:'+num(x.valor),'C:'+num(x.costo)].filter(Boolean).join(' ')).join(' | '),
+    'N° Garantías':nGar(p),
+    'Costo Garantías':garL(p)+garM(p),
+    'Detalle Garantías':(p.garantias||[]).map(g=>[fechaCorta(g.fecha),MOTGAR[g.motivo]||'',g.laboratorio,g.ordenLab,g.cubreLab?'Cubierta lab':'C:'+(gcost(g,'costoLente')+gcost(g,'costoMontura')),g.nota].filter(Boolean).join(' ')).join(' | '),
     'Abonos':p.abonos.map(a=>a.fecha+': $'+a.monto).join(' | '),
   }));
   if(!rows.length){showToast('⚠️ No hay registros para exportar');return;}
@@ -1353,6 +1485,7 @@ window.setDashTab=setDashTab;window.setDashMonth=setDashMonth;window.shiftMonth=
 window.doAddGasto=doAddGasto;window.startEditGasto=startEditGasto;window.cancelEditGasto=cancelEditGasto;window.delGasto=delGasto;window.toggleJornada=toggleJornada;
 window.filterMonturas=filterMonturas;window.setDashMFilter=setDashMFilter;
 window.setTipoMontura=setTipoMontura;window.filterJornadas=filterJornadas;window.clearJornFilters=clearJornFilters;window.filterObs=filterObs;window.setCostFilter=setCostFilter;
+window.setMas=setMas;window.addItem=addItem;window.delItem=delItem;window.sfl=sfl;window.sfln=sfln;window.sflr=sflr;window.addGarantiaFromDetail=addGarantiaFromDetail;
 window.doLogout=()=>auth.signOut();
 
 // ── Sesión y sincronización en tiempo real ──────────────────────────────────
