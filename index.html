@@ -1198,11 +1198,19 @@ function vDashJornadas(){
 }
 
 // ── Monturas: vista rápida para cruzar contra el inventario ──────────────────
+// Todas las referencias de montura de un paciente: principal, adicionales y nuevas por garantía
+function refsMontura(r){
+  const out=[];
+  if(r.montura&&String(r.montura).trim())out.push({ref:r.montura,valor:r.valorMontura,tag:''});
+  if(tmont(r)==='normal')(r.monturasExtra||[]).forEach((x,i)=>{if(x.montura&&String(x.montura).trim())out.push({ref:x.montura,valor:x.valor,tag:'Montura '+(i+2)});});
+  (r.garantias||[]).forEach((g,i)=>{if(g.montura&&String(g.montura).trim())out.push({ref:g.montura,valor:null,tag:'Garantía '+(i+1)});});
+  return out;
+}
 function filterMonturaRecs(){
   const q=(S.dashSearch||'').toLowerCase();
   return S.records.filter(r=>tcli(r)==='activo').filter(r=>{
     const tieneMontura=!!(r.montura&&r.montura.trim());
-    const matchQ=!q||r.nombre.toLowerCase().includes(q)||(r.montura||'').toLowerCase().includes(q)||(r.control||'').toLowerCase().includes(q);
+    const matchQ=!q||r.nombre.toLowerCase().includes(q)||refsMontura(r).some(x=>String(x.ref).toLowerCase().includes(q))||(r.control||'').toLowerCase().includes(q);
     const matchF=S.dashMFilter==='all'||(S.dashMFilter==='with'&&tmont(r)==='normal'&&tieneMontura)||(S.dashMFilter==='missing'&&tmont(r)==='normal'&&!tieneMontura);
     return matchQ&&matchF;
   }).sort((a,b)=>b.fecha.localeCompare(a.fecha));
@@ -1211,13 +1219,15 @@ function filterMonturaRecs(){
 function renderMonturaRows(recs){
   if(!recs.length) return`<div class="empty"><span>🕶️</span><p>Sin resultados.<br>Prueba otro término o cambia el filtro.</p></div>`;
   return recs.map(r=>{
-    const tieneMontura=!!(r.montura&&r.montura.trim());
+    const refs=refsMontura(r);
+    const tieneMontura=!!(r.montura&&r.montura.trim())||refs.length>0;
     const otro=tmont(r)!=='normal';
+    const totM=num(r.valorMontura)+sumK(r.monturasExtra,'valor');
     return`
 <div class="pi" onclick="openDetail('${r.id}')">
   <div class="av${tieneMontura||otro?'':' av-r'}">${r.nombre.charAt(0).toUpperCase()}</div>
-  <div class="pi-info"><div class="pi-n">${r.nombre}</div><div class="pi-s">Ctrl ${r.control||'—'} · ${r.fecha}${tieneMontura?' · '+esc(r.montura):''}</div></div>
-  <div class="pi-r">${tieneMontura?`<div class="pi-amt">${fmt(r.valorMontura)}</div>`:otro?`<span class="bdg costo">${MONTTXT[tmont(r)]}</span>`:`<span class="bdg pending">⚠️ Sin montura</span>`}</div>
+  <div class="pi-info"><div class="pi-n">${r.nombre}</div><div class="pi-s">Ctrl ${r.control||'—'} · ${r.fecha}${refs.length===1&&!refs[0].tag?' · '+esc(refs[0].ref):''}</div>${refs.length>1||(refs.length===1&&refs[0].tag)?`<div style="margin-top:4px">${refs.map(x=>`<div style="font-size:12px;color:var(--gray3);line-height:1.5">🕶️ ${esc(x.ref)}${x.tag?' <span style="color:var(--gray2)">('+x.tag+')</span>':''}</div>`).join('')}</div>`:''}</div>
+  <div class="pi-r">${tieneMontura?`<div class="pi-amt">${fmt(totM)}</div>`:otro?`<span class="bdg costo">${MONTTXT[tmont(r)]}</span>`:`<span class="bdg pending">⚠️ Sin montura</span>`}</div>
 </div>`;
   }).join('');
 }
