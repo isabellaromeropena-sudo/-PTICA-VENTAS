@@ -1392,7 +1392,7 @@ const OPTOS=[{k:'Carlos Bonilla',re:/bonilla|carlos/},{k:'John Izquierdo',re:/iz
 const TIPOJ={jornada:'🗓️ Jornadas',consulta:'🩺 Consultas',externa:'🏥 Ventas externas'};
 const ESPERADO={consulta:'John Izquierdo',externa:'Carlos Bonilla',jornada:null};
 function optDe(g){const d=nrm(g.descripcion);const o=OPTOS.find(o=>o.re.test(d));if(o)return o.k;const m=/\(([^)]+)\)/.exec(String(g.descripcion||''));return m&&m[1].trim()?m[1].trim():null;}
-function esPagoOpt(g){return g.categoria==='Optómetra'||!!optDe(g)||/optometr/.test(nrm(g.descripcion));}
+function esPagoOpt(g){if(g.categoria&&g.categoria!=='Optómetra')return false;const d=nrm(g.descripcion);return g.categoria==='Optómetra'||OPTOS.some(o=>o.re.test(d))||/optometr/.test(d);}
 function tipoJ(r){const j=nrm(r.jornada);if(!j||/accesori/.test(j))return null;if(/extern/.test(j))return'externa';if(/consult/.test(j))return'consulta';return'jornada';}
 const dDias=(a,b)=>Math.round((new Date(a+'T12:00:00')-new Date(b+'T12:00:00'))/864e5);
 function concilia(){
