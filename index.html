@@ -1391,7 +1391,7 @@ const nrm=s=>String(s||'').normalize('NFD').replace(/[̀-ͯ]/g,'').toLowerCase()
 const OPTOS=[{k:'Carlos Bonilla',re:/bonilla|carlos/},{k:'John Izquierdo',re:/izquierdo|john|jhon|jhonn/}];
 const TIPOJ={jornada:'🗓️ Jornadas',consulta:'🩺 Consultas',externa:'🏥 Ventas externas'};
 const ESPERADO={consulta:'John Izquierdo',externa:'Carlos Bonilla',jornada:null};
-function optDe(g){const d=nrm(g.descripcion);const o=OPTOS.find(o=>o.re.test(d));return o?o.k:null;}
+function optDe(g){const d=nrm(g.descripcion);const o=OPTOS.find(o=>o.re.test(d));if(o)return o.k;const m=/\(([^)]+)\)/.exec(String(g.descripcion||''));return m&&m[1].trim()?m[1].trim():null;}
 function esPagoOpt(g){return g.categoria==='Optómetra'||!!optDe(g)||/optometr/.test(nrm(g.descripcion));}
 function tipoJ(r){const j=nrm(r.jornada);if(!j||/accesori/.test(j))return null;if(/extern/.test(j))return'externa';if(/consult/.test(j))return'consulta';return'jornada';}
 const dDias=(a,b)=>Math.round((new Date(a+'T12:00:00')-new Date(b+'T12:00:00'))/864e5);
