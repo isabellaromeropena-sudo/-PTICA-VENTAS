@@ -977,6 +977,7 @@ function toggleJornada(encName){
 function vDashboard(){
   const nObs=S.records.filter(hasObs).length;
   const nCost=costRecs().length;
+  const nOpt=concilia().grupos.filter(x=>x.st!=='ok'&&x.st!=='formula').length;
   return`
 <div class="screen">
 <div class="topbar"><div><div class="topbar-title">📊 Dashboard</div><div class="topbar-sub">Finanzas y jornadas</div></div></div>
@@ -988,8 +989,9 @@ function vDashboard(){
   <button class="typetab${S.dashTab==='lab'?' on-l':''}" onclick="setDashTab('lab')">🏢 Labs</button>
   <button class="typetab${S.dashTab==='obs'?' on-o':''}" onclick="setDashTab('obs')">💬 Comentarios (${nObs})</button>
   <button class="typetab${S.dashTab==='cost'?' on-c':''}" onclick="setDashTab('cost')">💲 Costos faltantes (${nCost})</button>
+  <button class="typetab${S.dashTab==='opt'?' on-l':''}" onclick="setDashTab('opt')">🩺 Pagos optómetras (${nOpt})</button>
 </div>
-${S.dashTab==='fin'?vDashFin():S.dashTab==='jorn'?vDashJornadas():S.dashTab==='mont'?vDashMonturas():S.dashTab==='obs'?vDashObs():S.dashTab==='cost'?vDashCostos():vDashLabs()}
+${S.dashTab==='fin'?vDashFin():S.dashTab==='jorn'?vDashJornadas():S.dashTab==='mont'?vDashMonturas():S.dashTab==='obs'?vDashObs():S.dashTab==='cost'?vDashCostos():S.dashTab==='opt'?vDashOpt():vDashLabs()}
 <div style="height:20px"></div>
 </div>
 ${navBar()}
@@ -1381,6 +1383,112 @@ function vDashCostos(){
 ${cards||`<div class="empty"><span>🎉</span><p>No hay costos pendientes${fl!=='all'?' de este tipo':''}.<br>Todo está al día.</p></div>`}`;
 }
 
+// ── Pagos a optómetras: cruce de jornadas / consultas / ventas externas con los gastos ──
+// Jornada que dice "consulta" → se espera pago a John Izquierdo
+// Jornada que dice "extern"   → se espera pago a Carlos Bonilla (salvo que el paciente trajo su fórmula)
+// Cualquier otra jornada      → se espera un pago a cualquier optómetra en la misma fecha
+const nrm=s=>String(s||'').normalize('NFD').replace(/[̀-ͯ]/g,'').toLowerCase().trim();
+const OPTOS=[{k:'Carlos Bonilla',re:/bonilla|carlos/},{k:'John Izquierdo',re:/izquierdo|john|jhon|jhonn/}];
+const TIPOJ={jornada:'🗓️ Jornadas',consulta:'🩺 Consultas',externa:'🏥 Ventas externas'};
+const ESPERADO={consulta:'John Izquierdo',externa:'Carlos Bonilla',jornada:null};
+function optDe(g){const d=nrm(g.descripcion);const o=OPTOS.find(o=>o.re.test(d));return o?o.k:null;}
+function esPagoOpt(g){return g.categoria==='Optómetra'||!!optDe(g)||/optometr/.test(nrm(g.descripcion));}
+function tipoJ(r){const j=nrm(r.jornada);if(!j)return null;if(/extern/.test(j))return'externa';if(/consult/.test(j))return'consulta';return'jornada';}
+const dDias=(a,b)=>Math.round((new Date(a+'T12:00:00')-new Date(b+'T12:00:00'))/864e5);
+function concilia(){
+  const pagos=S.gastos.filter(esPagoOpt).map(g=>({g,f:String(g.fecha||'').slice(0,10),opt:optDe(g)}));
+  const map={};
+  S.records.forEach(r=>{
+    const t=tipoJ(r);if(!t)return;
+    const f=String(r.fecha||'').slice(0,10);
+    const key=t==='externa'?'e|'+r.id:t==='consulta'?'c|'+f:'j|'+f+'|'+nrm(r.jornada);
+    if(!map[key])map[key]={tipo:t,fecha:f,nombre:t==='externa'?r.nombre:t==='consulta'?'Consultas del día':r.jornada.trim(),pac:[]};
+    map[key].pac.push(r);
+  });
+  const usados=new Set();
+  const grupos=Object.values(map).map(x=>{
+    const esp=ESPERADO[x.tipo];
+    const sirve=p=>!esp||p.opt===esp;
+    const mismos=pagos.filter(p=>p.f===x.fecha);
+    const ok=mismos.filter(sirve);
+    let st,rel=[];
+    if(ok.length){st='ok';rel=ok;ok.forEach(p=>usados.add(p.g.id));}
+    else if(x.tipo==='externa'&&x.pac.every(r=>r.formulaPropia))st='formula';
+    else{
+      const cerca=pagos.filter(p=>sirve(p)&&Math.abs(dDias(p.f,x.fecha))<=3).sort((a,b)=>Math.abs(dDias(a.f,x.fecha))-Math.abs(dDias(b.f,x.fecha)));
+      if(cerca.length){st='cerca';rel=[cerca[0]];}
+      else if(mismos.length){st='otro';rel=mismos;}
+      else st='falta';
+    }
+    return{...x,esp,st,rel};
+  }).sort((a,b)=>b.fecha.localeCompare(a.fecha));
+  const sueltos=pagos.filter(p=>!usados.has(p.g.id)).sort((a,b)=>b.f.localeCompare(a.f));
+  return{grupos,sueltos};
+}
+const OPTST={ok:['paid','✅ Pago encontrado'],formula:['costo','📄 Trajo su fórmula'],cerca:['partial','⚠️ Pago en otra fecha'],otro:['partial','⚠️ Pagado a otro optómetra'],falta:['pending','❌ Sin pago']};
+function setOptFilter(v){S.optFilter=v;render();}
+async function toggleFormulaPropia(id){
+  const p=S.records.find(r=>r.id===id);if(!p)return;
+  try{await ventasCol.doc(id).set({...p,formulaPropia:!p.formulaPropia});showToast(p.formulaPropia?'Marcado: requiere consulta':'📄 Marcado: trajo su fórmula');}
+  catch(e){showToast('❌ No se pudo actualizar.');}
+}
+const pagoTxt=p=>`${fechaCorta(p.f)} · ${esc(p.g.descripcion)}${p.opt?'':' <span style="color:var(--amber)">(no dice qué optómetra)</span>'} · <b>${fmt(p.g.monto)}</b>`;
+function vDashOpt(){
+  const {grupos,sueltos}=concilia();
+  const fl=S.optFilter||'all';
+  const st=t=>{const g=grupos.filter(x=>x.tipo===t);return[g.filter(x=>x.st==='ok'||x.st==='formula').length,g.length];};
+  const pill=(t,cls,col)=>{const[a,b]=st(t);return`<div class="stat-pill ${cls}"><div class="sp-l">${TIPOJ[t]}</div><div class="sp-v" style="color:${a===b?'var(--green)':col}">${a} / ${b}</div><div class="sp-s">con pago relacionado</div></div>`;};
+  const sec=t=>{
+    let g=grupos.filter(x=>x.tipo===t);
+    if(fl==='falta')g=g.filter(x=>x.st!=='ok'&&x.st!=='formula');
+    if(!g.length)return'';
+    return`<div class="card"><div class="ch"><span class="ch-t">${TIPOJ[t]}${ESPERADO[t]?' <span style="font-weight:600;color:var(--gray2);font-size:11px">· se paga a '+ESPERADO[t]+'</span>':''}</span><span class="topbar-badge">${g.length}</span></div>
+    ${g.map(x=>{const[bc,bl]=OPTST[x.st];const r0=x.pac[0];return`
+    <div class="pi" style="cursor:default;align-items:flex-start">
+      <div class="pi-info">
+        <div class="pi-n" ${t==='externa'?`style="cursor:pointer;color:var(--blue2)" onclick="openDetail('${r0.id}')"`:''}>${esc(x.nombre)}</div>
+        <div class="pi-s">${fechaCorta(x.fecha)} · ${t==='externa'?'Ctrl '+(esc(r0.control)||'—'):x.pac.length+' paciente'+(x.pac.length!==1?'s':'')}</div>
+        ${x.rel.length?`<div style="font-size:12px;color:var(--gray3);margin-top:4px;line-height:1.5">${x.st==='cerca'?'Pago más cercano: ':x.st==='otro'?'Ese día se pagó: ':'💵 '}${x.rel.map(pagoTxt).join('<br>💵 ')}</div>`:''}
+        ${t==='externa'&&x.st!=='ok'?`<button class="chip${r0.formulaPropia?' on':''}" style="margin-top:6px" onclick="toggleFormulaPropia('${r0.id}')">📄 ${r0.formulaPropia?'Trajo su fórmula ✓ (quitar)':'Marcar: trajo su fórmula'}</button>`:''}
+      </div>
+      <div class="pi-r"><span class="bdg ${bc}">${bl}</span></div>
+    </div>`;}).join('')}</div>`;
+  };
+  return`
+<div class="stat-grid">
+  ${pill('jornada','sp-p','var(--red)')}${pill('consulta','sp-b','var(--red)')}${pill('externa','sp-a','var(--red)')}
+  <div class="stat-pill sp-r"><div class="sp-l">Pagos sin relacionar</div><div class="sp-v" style="color:${sueltos.length?'var(--amber)':'var(--green)'}">${sueltos.length}</div><div class="sp-s">pagos a optómetra sin jornada ese día</div></div>
+</div>
+<div style="margin:10px 16px 0;font-size:11.5px;color:var(--gray2);line-height:1.5;background:var(--bg3);border:1px solid var(--border);border-radius:var(--r2);padding:10px 12px">Se cruza la <b>fecha</b> de cada jornada con los gastos de categoría <b>Optómetra</b> (o cuya descripción diga Carlos Bonilla / John Izquierdo) de esa misma fecha. Una jornada cuyo nombre dice “consulta” se cruza con John Izquierdo; una que dice “externa”, con Carlos Bonilla.</div>
+<div class="chips" style="padding-top:12px">
+  <button class="chip${fl==='all'?' on':''}" onclick="setOptFilter('all')">Todos</button>
+  <button class="chip${fl==='falta'?' on':''}" onclick="setOptFilter('falta')">Solo los que faltan</button>
+  <button class="chip" style="color:var(--green);border-color:rgba(47,143,91,.4)" onclick="exportOpt()">↓ Excel</button>
+</div>
+${sec('jornada')}${sec('consulta')}${sec('externa')}
+${!grupos.length?`<div class="empty"><span>🩺</span><p>No hay pacientes con jornada registrada.</p></div>`:''}
+${sueltos.length?`<div class="card"><div class="ch"><span class="ch-t">💵 Pagos a optómetra sin jornada ese día</span><span class="topbar-badge" style="background:var(--amber2);color:var(--amber)">${sueltos.length}</span></div>
+${sueltos.map(p=>`<div class="pi" style="cursor:default"><div class="pi-info"><div class="pi-n">${esc(p.g.descripcion)}</div><div class="pi-s">${fechaCorta(p.f)} · ${p.opt||'Optómetra sin identificar'}</div></div><div class="pi-r"><div class="pi-amt" style="color:var(--red)">${fmt(p.g.monto)}</div></div></div>`).join('')}</div>`:''}`;
+}
+function exportOpt(){
+  if(!window.XLSX){showToast('⚠️ Cargando librería, intenta en 2 segundos');return;}
+  const {grupos,sueltos}=concilia();
+  const T={jornada:'Jornada',consulta:'Consulta',externa:'Venta externa'};
+  const row=x=>({'Tipo':T[x.tipo],'Fecha':fechaCorta(x.fecha),'Jornada / Paciente':x.nombre,'N° pacientes':x.pac.length,'Pacientes':x.pac.map(r=>r.nombre).join(', '),
+    'Optómetra esperado':x.esp||'Cualquiera','Estado':OPTST[x.st][1].replace(/^\S+\s/,''),
+    'Fecha pago':x.rel.map(p=>fechaCorta(p.f)).join(' | '),'Pago (descripción)':x.rel.map(p=>p.g.descripcion).join(' | '),'Optómetra pagado':x.rel.map(p=>p.opt||'Sin identificar').join(' | '),'Valor pagado':x.rel.reduce((s,p)=>s+num(p.g.monto),0)});
+  const wb=XLSX.utils.book_new();
+  const add=(rows,name)=>{const ws=XLSX.utils.json_to_sheet(rows.length?rows:[{'':'Sin registros'}]);ws['!cols']=Object.keys(rows[0]||{a:1}).map(()=>({wch:22}));XLSX.utils.book_append_sheet(wb,ws,name);};
+  add(grupos.map(row),'Todo');
+  add(grupos.filter(x=>x.tipo==='jornada').map(row),'Jornadas');
+  add(grupos.filter(x=>x.tipo==='consulta').map(row),'Consultas');
+  add(grupos.filter(x=>x.tipo==='externa').map(row),'Ventas externas');
+  add(grupos.filter(x=>x.st!=='ok'&&x.st!=='formula').map(row),'Faltan pagos');
+  add(sueltos.map(p=>({'Fecha':fechaCorta(p.f),'Descripción':p.g.descripcion,'Optómetra':p.opt||'Sin identificar','Valor':num(p.g.monto)})),'Pagos sin jornada');
+  XLSX.writeFile(wb,'Pagos_optometras_'+tod()+'.xlsx');
+  showToast('✅ Excel descargado');
+}
+
 function navBar(){
   const v=S.view;
   return`<div class="bottomnav">
@@ -1496,6 +1604,7 @@ window.doAddGasto=doAddGasto;window.startEditGasto=startEditGasto;window.cancelE
 window.filterMonturas=filterMonturas;window.setDashMFilter=setDashMFilter;
 window.setTipoMontura=setTipoMontura;window.filterJornadas=filterJornadas;window.clearJornFilters=clearJornFilters;window.filterObs=filterObs;window.setCostFilter=setCostFilter;
 window.setMas=setMas;window.addItem=addItem;window.delItem=delItem;window.sfl=sfl;window.sfln=sfln;window.sflr=sflr;window.addGarantiaFromDetail=addGarantiaFromDetail;
+window.setOptFilter=setOptFilter;window.toggleFormulaPropia=toggleFormulaPropia;window.exportOpt=exportOpt;
 window.doLogout=()=>auth.signOut();
 
 // ── Sesión y sincronización en tiempo real ──────────────────────────────────
