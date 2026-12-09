@@ -977,7 +977,7 @@ function toggleJornada(encName){
 function vDashboard(){
   const nObs=S.records.filter(hasObs).length;
   const nCost=costRecs().length;
-  const nOpt=concilia().grupos.filter(x=>x.st!=='ok'&&x.st!=='formula').length;
+  const nOpt=concilia().grupos.filter(x=>!OPTOK(x)).length;
   return`
 <div class="screen">
 <div class="topbar"><div><div class="topbar-title">📊 Dashboard</div><div class="topbar-sub">Finanzas y jornadas</div></div></div>
@@ -1393,7 +1393,7 @@ const TIPOJ={jornada:'🗓️ Jornadas',consulta:'🩺 Consultas',externa:'🏥 
 const ESPERADO={consulta:'John Izquierdo',externa:'Carlos Bonilla',jornada:null};
 function optDe(g){const d=nrm(g.descripcion);const o=OPTOS.find(o=>o.re.test(d));return o?o.k:null;}
 function esPagoOpt(g){return g.categoria==='Optómetra'||!!optDe(g)||/optometr/.test(nrm(g.descripcion));}
-function tipoJ(r){const j=nrm(r.jornada);if(!j)return null;if(/extern/.test(j))return'externa';if(/consult/.test(j))return'consulta';return'jornada';}
+function tipoJ(r){const j=nrm(r.jornada);if(!j||/accesori/.test(j))return null;if(/extern/.test(j))return'externa';if(/consult/.test(j))return'consulta';return'jornada';}
 const dDias=(a,b)=>Math.round((new Date(a+'T12:00:00')-new Date(b+'T12:00:00'))/864e5);
 function concilia(){
   const pagos=S.gastos.filter(esPagoOpt).map(g=>({g,f:String(g.fecha||'').slice(0,10),opt:optDe(g)}));
@@ -1414,6 +1414,7 @@ function concilia(){
     let st,rel=[];
     if(ok.length){st='ok';rel=ok;ok.forEach(p=>usados.add(p.g.id));}
     else if(x.tipo==='externa'&&x.pac.every(r=>r.formulaPropia))st='formula';
+    else if(x.pac.every(r=>r.sinOpto))st='noreq';
     else{
       const cerca=pagos.filter(p=>sirve(p)&&Math.abs(dDias(p.f,x.fecha))<=3).sort((a,b)=>Math.abs(dDias(a.f,x.fecha))-Math.abs(dDias(b.f,x.fecha)));
       if(cerca.length){st='cerca';rel=[cerca[0]];}
@@ -1425,8 +1426,15 @@ function concilia(){
   const sueltos=pagos.filter(p=>!usados.has(p.g.id)).sort((a,b)=>b.f.localeCompare(a.f));
   return{grupos,sueltos};
 }
-const OPTST={ok:['paid','✅ Pago encontrado'],formula:['costo','📄 Trajo su fórmula'],cerca:['partial','⚠️ Pago en otra fecha'],otro:['partial','⚠️ Pagado a otro optómetra'],falta:['pending','❌ Sin pago']};
+const OPTST={ok:['paid','✅ Pago encontrado'],formula:['costo','📄 Trajo su fórmula'],noreq:['costo','🚫 No requiere optómetra'],cerca:['partial','⚠️ Pago en otra fecha'],otro:['partial','⚠️ Pagado a otro optómetra'],falta:['pending','❌ Sin pago']};
 function setOptFilter(v){S.optFilter=v;render();}
+const OPTOK=x=>x.st==='ok'||x.st==='formula'||x.st==='noreq';
+async function toggleSinOpto(ids){
+  const recs=ids.split(',').map(id=>S.records.find(r=>r.id===id)).filter(Boolean);if(!recs.length)return;
+  const val=!recs.every(r=>r.sinOpto);
+  try{const b=db.batch();recs.forEach(r=>b.set(ventasCol.doc(r.id),{...r,sinOpto:val}));await b.commit();showToast(val?'🚫 Marcado: no requiere optómetra':'Marcado: requiere optómetra');}
+  catch(e){showToast('❌ No se pudo actualizar.');}
+}
 async function toggleFormulaPropia(id){
   const p=S.records.find(r=>r.id===id);if(!p)return;
   try{await ventasCol.doc(id).set({...p,formulaPropia:!p.formulaPropia});showToast(p.formulaPropia?'Marcado: requiere consulta':'📄 Marcado: trajo su fórmula');}
@@ -1436,11 +1444,11 @@ const pagoTxt=p=>`${fechaCorta(p.f)} · ${esc(p.g.descripcion)}${p.opt?'':' <spa
 function vDashOpt(){
   const {grupos,sueltos}=concilia();
   const fl=S.optFilter||'all';
-  const st=t=>{const g=grupos.filter(x=>x.tipo===t);return[g.filter(x=>x.st==='ok'||x.st==='formula').length,g.length];};
+  const st=t=>{const g=grupos.filter(x=>x.tipo===t);return[g.filter(OPTOK).length,g.length];};
   const pill=(t,cls,col)=>{const[a,b]=st(t);return`<div class="stat-pill ${cls}"><div class="sp-l">${TIPOJ[t]}</div><div class="sp-v" style="color:${a===b?'var(--green)':col}">${a} / ${b}</div><div class="sp-s">con pago relacionado</div></div>`;};
   const sec=t=>{
     let g=grupos.filter(x=>x.tipo===t);
-    if(fl==='falta')g=g.filter(x=>x.st!=='ok'&&x.st!=='formula');
+    if(fl==='falta')g=g.filter(x=>!OPTOK(x));
     if(!g.length)return'';
     return`<div class="card"><div class="ch"><span class="ch-t">${TIPOJ[t]}${ESPERADO[t]?' <span style="font-weight:600;color:var(--gray2);font-size:11px">· se paga a '+ESPERADO[t]+'</span>':''}</span><span class="topbar-badge">${g.length}</span></div>
     ${g.map(x=>{const[bc,bl]=OPTST[x.st];const r0=x.pac[0];return`
@@ -1450,6 +1458,7 @@ function vDashOpt(){
         <div class="pi-s">${fechaCorta(x.fecha)} · ${t==='externa'?'Ctrl '+(esc(r0.control)||'—'):x.pac.length+' paciente'+(x.pac.length!==1?'s':'')}</div>
         ${x.rel.length?`<div style="font-size:12px;color:var(--gray3);margin-top:4px;line-height:1.5">${x.st==='cerca'?'Pago más cercano: ':x.st==='otro'?'Ese día se pagó: ':'💵 '}${x.rel.map(pagoTxt).join('<br>💵 ')}</div>`:''}
         ${t==='externa'&&x.st!=='ok'?`<button class="chip${r0.formulaPropia?' on':''}" style="margin-top:6px" onclick="toggleFormulaPropia('${r0.id}')">📄 ${r0.formulaPropia?'Trajo su fórmula ✓ (quitar)':'Marcar: trajo su fórmula'}</button>`:''}
+        ${x.st!=='ok'&&x.st!=='formula'?`<button class="chip${x.st==='noreq'?' on':''}" style="margin-top:6px;margin-left:4px" onclick="toggleSinOpto('${x.pac.map(r=>r.id).join(',')}')">🚫 ${x.st==='noreq'?'No requiere optómetra ✓ (quitar)':'No requiere optómetra'}</button>`:''}
       </div>
       <div class="pi-r"><span class="bdg ${bc}">${bl}</span></div>
     </div>`;}).join('')}</div>`;
@@ -1483,7 +1492,7 @@ function exportOpt(){
   add(grupos.filter(x=>x.tipo==='jornada').map(row),'Jornadas');
   add(grupos.filter(x=>x.tipo==='consulta').map(row),'Consultas');
   add(grupos.filter(x=>x.tipo==='externa').map(row),'Ventas externas');
-  add(grupos.filter(x=>x.st!=='ok'&&x.st!=='formula').map(row),'Faltan pagos');
+  add(grupos.filter(x=>!OPTOK(x)).map(row),'Faltan pagos');
   add(sueltos.map(p=>({'Fecha':fechaCorta(p.f),'Descripción':p.g.descripcion,'Optómetra':p.opt||'Sin identificar','Valor':num(p.g.monto)})),'Pagos sin jornada');
   XLSX.writeFile(wb,'Pagos_optometras_'+tod()+'.xlsx');
   showToast('✅ Excel descargado');
@@ -1604,7 +1613,7 @@ window.doAddGasto=doAddGasto;window.startEditGasto=startEditGasto;window.cancelE
 window.filterMonturas=filterMonturas;window.setDashMFilter=setDashMFilter;
 window.setTipoMontura=setTipoMontura;window.filterJornadas=filterJornadas;window.clearJornFilters=clearJornFilters;window.filterObs=filterObs;window.setCostFilter=setCostFilter;
 window.setMas=setMas;window.addItem=addItem;window.delItem=delItem;window.sfl=sfl;window.sfln=sfln;window.sflr=sflr;window.addGarantiaFromDetail=addGarantiaFromDetail;
-window.setOptFilter=setOptFilter;window.toggleFormulaPropia=toggleFormulaPropia;window.exportOpt=exportOpt;
+window.setOptFilter=setOptFilter;window.toggleSinOpto=toggleSinOpto;window.toggleFormulaPropia=toggleFormulaPropia;window.exportOpt=exportOpt;
 window.doLogout=()=>auth.signOut();
 
 // ── Sesión y sincronización en tiempo real ──────────────────────────────────
